@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <title>实验管理平台</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+    <style>
+        body { margin: 0; background: #f5f6fa; }
+        .topbar { width: 100vw; height: 44px; background: #4a90e2; color: #fff; display: flex; align-items: center; font-size: 20px; font-weight: bold; padding-left: 32px; letter-spacing: 2px; }
+        .container { display: flex; height: calc(100vh - 44px); }
+        .sidebar { width: 240px; background: #fff; border-right: 1px solid #eee; padding: 16px 0; }
+        .sidebar ul { list-style: none; padding: 0; margin: 0; }
+        .sidebar li { padding: 10px 32px; cursor: pointer; border-left: 4px solid transparent; transition: background 0.2s; }
+        .sidebar li.active, .sidebar li:hover { background: #e6f7ff; border-left: 4px solid #4a90e2; }
+        .main { flex: 1; padding: 32px; overflow-y: auto; }
+        .card { background: #fff; border-radius: 8px; box-shadow: 0 2px 8px #0001; margin-bottom: 24px; padding: 24px; }
+        .kv-table { width: 100%; border-collapse: collapse; }
+        .kv-table th, .kv-table td { padding: 4px 8px; text-align: left; }
+        .kv-table th { color: #888; }
+        .img-gallery { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+        .img-gallery img {
+            width: 120px;
+            height: 90px;
+            object-fit: cover;
+            border-radius: 4px;
+            box-shadow: 0 1px 4px #0001;
+            transition: transform 0.2s cubic-bezier(.4,2,.6,1), z-index 0s;
+            z-index: 1;
+            cursor: pointer;
+        }
+        .img-gallery img:hover {
+            position: relative;
+            z-index: 10;
+            transform: scale(4); /* 120px*4=480px, 90*4=360px，约为界面宽度50% */
+            box-shadow: 0 8px 32px #0003;
+        }
+        .tabs { display: flex; gap: 0; border-bottom: 1px solid #eee; margin-bottom: 16px; }
+        .tab-btn { padding: 8px 24px; cursor: pointer; background: #f5f6fa; border: none; outline: none; font-size: 16px; }
+        .tab-btn.active { background: #fff; border-bottom: 2px solid #4a90e2; color: #4a90e2; font-weight: bold; }
+        .search-input { width: 100%; margin-bottom: 8px; padding: 4px 8px; border: 1px solid #eee; border-radius: 4px; }
+        .compare-checkbox { margin-right: 8px; }
+        .env-block { margin-bottom: 32px; }
+        .env-title { font-weight: bold; font-size: 20px; margin-bottom: 12px; }
+        .env-table { width: 100%; border-collapse: collapse; }
+        .env-key { color: #222; width: 140px; padding: 6px 8px; vertical-align: top; font-weight: 500; }
+        .env-value { color: #333; padding: 6px 8px; word-break: break-all; background: #fafbfc; border-radius: 4px; user-select: text; }
+        .env-table tr { border-bottom: 1px solid #f0f0f0; }
+    </style>
+</head>
+<body>
+    <div class="topbar">UESTC</div>
+    <div class="container">
+        <div class="sidebar">
+            <div style="padding:16px;border-bottom:1px solid #eee;">
+                <button onclick="showExperimentOverview()" style="width:100%;padding:8px;background:#4a90e2;color:#fff;border:none;border-radius:4px;cursor:pointer;">实验概览</button>
+            </div>
+            <ul id="exp-list">
+                {% for exp in experiments %}
+                <li id="exp-li-{{ exp.id }}" onclick="selectExperiment('{{ exp.id }}')">{{ exp.name }}</li>
+                {% endfor %}
+            </ul>
+            <div style="margin:24px 0 0 0;">
+                <div style="font-weight:bold;margin-bottom:8px;">对比实验</div>
+                {% for exp in experiments %}
+                <label class="compare-checkbox"><input type="checkbox" value="{{ exp.id }}" onchange="toggleCompare(this)">{{ exp.name }}</label><br>
+                {% endfor %}
+                <button onclick="showCompare()" style="margin-top:8px;padding:4px 12px;">对比视图</button>
+            </div>
+        </div>
+        <div class="main">
+            <div id="main-content"></div>
+        </div>
+    </div>
+    <script>
+        let currentId = '{{ selected_id }}';
+        let experiments = {{ experiments|tojson }};
+        let compareIds = [];
+        let chart1 = null, chart2 = null;
+        function selectExperiment(id) {
+            currentId = id;
+            document.querySelectorAll('#exp-list li').forEach(li=>li.classList.remove('active'));
+            let li = document.getElementById('exp-li-' + id);
+            if(li) li.classList.add('active');
+            loadExperiment(id);
+        }
+        function loadExperiment(id) {
+            fetch('/api/experiment/' + id)
+                .then(res => res.json())
+                .then(data => renderExperiment(data));
+        }
+        function renderExperiment(d) {
+            let html = '';
+            html += `<div class='card'><div style='font-size:22px;font-weight:bold;'>${d.name} <span style='color:green;font-size:14px;'>● 完成</span>`;
+            html += `<button id='run-btn' style='float:right;' onclick='runExperiment()' ${d.running ? 'disabled' : ''}>${d.running ? '运行中...' : '运行'}</button></div>`;
+            html += `<div style='margin:8px 0 0 0;color:#888;'>作者: ${d.author} &nbsp;|&nbsp; 主机: ${d.host} &nbsp;|&nbsp; Python版本: ${d.python_version} &nbsp;|&nbsp; 运行时间: ${d.run_time}</div></div>`;
+            html += `<div class='tabs'>
+                <button class='tab-btn' onclick='showTab("card")'>实验卡片</button>
+                <button class='tab-btn' onclick='showTab("image")'>图像</button>
+                <button class='tab-btn' onclick='showTab("cam")'>类激活图</button>
+                <button class='tab-btn' onclick='showTab("train")'>训练控制</button>
+                <button class='tab-btn' onclick='showTab("log")'>实验日志</button>
+                <button class='tab-btn' onclick='showTab("env")'>环境</button>
+            </div>`;
+            html += `<div id='tab-card'>` + renderKVCard('配置', d.config, 'config') + renderKVCard('指标', d.metrics, 'metrics') + `</div>`;
+            html += `<div id='tab-image' style='display:none;'>` + renderImagePanel(d, true) + `</div>`;
+            html += `<div id='tab-cam' style='display:none;'>` + renderCAMPanel(d.id || currentId) + `</div>`;
+            html += `<div id='tab-train' style='display:none;'>` + renderTrainPanel(d) + `</div>`;
+            html += `<div id='tab-log' style='display:none;'>` + renderLogPanel(d.logs||[], true) + `</div>`;
+            html += `<div id='tab-env' style='display:none;'>` + renderEnvPanel(d.env||{}) + `</div>`;
+            document.getElementById('main-content').innerHTML = html;
+            window.currentLogs = d.logs||[];
+            window.currentExpId = d.id || currentId;
+            if(typeof window.currentTab === 'undefined') window.currentTab = 'card';
+            showTab(window.currentTab);
+            
+            // 立即初始化ECharts实例
+            if(document.getElementById('img-curve1')) {
+                chart1 = echarts.init(document.getElementById('img-curve1'));
+            }
+            if(document.getElementById('img-curve2')) {
+                chart2 = echarts.init(document.getElementById('img-curve2'));
+            }
+            updateImagePanel(d);
+            
+            updateLogPanel(d.logs||[]);
+            if(d.running) startRealtimeUpdate();
+        }
+        function renderKVCard(title, data, type) {
+            return `<div class='card' style='display:inline-block;width:45%;vertical-align:top;margin-right:16px;'><div style='font-weight:bold;margin-bottom:8px;'>${title}</div><input class='search-input' placeholder='搜索...' oninput='filterTable(this, "${type}")'><table class='kv-table' id='table-${type}'><thead><tr><th>键</th><th>值</th></tr></thead><tbody>` + Object.entries(data||{}).map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`).join('') + `</tbody></table></div>`;
+        }
+        function filterTable(input, type) {
+            let value = input.value.toLowerCase();
+            let rows = document.querySelectorAll(`#table-${type} tbody tr`);
+            rows.forEach(row => {
+                let text = row.innerText.toLowerCase();
+                row.style.display = text.includes(value) ? '' : 'none';
+            });
+        }
+        function renderImagePanel(d, isInit) {
+            let html = '';
+            html += `<div class='card' style='background:#fff;box-shadow:none;border-radius:0;padding:24px 24px 24px 24px;'>`;
+            html += `<div style='font-weight:bold;font-size:18px;margin-bottom:12px;'>损失/准确率随epoch变化</div>`;
+            html += `<div style='text-align:center;margin-bottom:16px;'>`;
+            html += `<img src='/static/image.png' alt='自定义图片' style='max-width:420px;max-height:260px;box-shadow:none;border-radius:0;margin-bottom:8px;'>`;
+            html += `<img src='/static/image1.png' alt='自定义图片2' style='max-width:420px;max-height:260px;box-shadow:none;border-radius:0;'>`;
+            html += `</div>`;
+            html += `<div style='display:flex;gap:24px;'><div id='img-curve1' style='flex:1;height:260px;'></div><div id='img-curve2' style='flex:1;height:260px;'></div></div></div>`;
+            return html;
+        }
+        function renderCharts(d) {
+            if(d.train_loss) {
+                let chart1 = echarts.init(document.getElementById('chart1'));
+                chart1.setOption({title:{text:'train_loss',left:'center'},tooltip:{trigger:'axis'},xAxis:{type:'category',data:d.train_loss['steps']},yAxis:{type:'value'},series:[{data:d.train_loss['values'],type:'line',smooth:true}]});
+            }
+            if(d.test_acc) {
+                let chart2 = echarts.init(document.getElementById('chart2'));
+                chart2.setOption({title:{text:'test_acc',left:'center'},tooltip:{trigger:'axis'},xAxis:{type:'category',data:d.test_acc['steps']},yAxis:{type:'value'},series:[{data:d.test_acc['values'],type:'line',smooth:true}]});
+            }
+        }
+        function showTab(tab) {
+            console.log('Switching to tab:', tab);
+            window.currentTab = tab;
+            ['card','image','cam','train','log','env'].forEach(t=>{
+                document.getElementById('tab-'+t).style.display = (t===tab)?'':'none';
+                let btns = document.getElementsByClassName('tab-btn');
+                for(let i=0;i<btns.length;i++) btns[i].classList.remove('active');
+                btns[['card','image','cam','train','log','env'].indexOf(tab)].classList.add('active');
+            });
+            
+            // 如果切换到图像tab，确保ECharts实例已初始化
+            if(tab === 'image') {
+                console.log('Switching to image tab, initializing charts...');
+                setTimeout(() => {
+                    if(document.getElementById('img-curve1') && !chart1) {
+                        chart1 = echarts.init(document.getElementById('img-curve1'));
+                        console.log('Initialized chart1 in showTab');
+                    }
+                    if(document.getElementById('img-curve2') && !chart2) {
+                        chart2 = echarts.init(document.getElementById('img-curve2'));
+                        console.log('Initialized chart2 in showTab');
+                    }
+                    // 重新获取当前实验数据并更新图像
+                    let id = window.currentExpId || currentId;
+                    console.log('Fetching data for experiment:', id);
+                    fetch('/api/experiment/' + id)
+                        .then(res => res.json())
+                        .then(data => {
+                            console.log('Received data:', data);
+                            updateImagePanel(data);
+                        });
+                }, 100);
+            }
+        }
+        function showDetailModal() {
+            alert('这里可以弹出更多详情内容！');
+        }
+        // 对比功能
+        function toggleCompare(checkbox) {
+            let id = checkbox.value;
+            if(checkbox.checked) compareIds.push(id);
+            else compareIds = compareIds.filter(x=>x!==id);
+        }
+        function showCompare() {
+            if(compareIds.length<2) { alert('请至少选择两个实验进行对比！'); return; }
+            Promise.all(compareIds.map(id=>fetch('/api/experiment/'+id).then(r=>r.json()))).then(datas=>{
+                let html = `<div class='card'><div style='font-size:22px;font-weight:bold;'>实验对比视图</div></div>`;
+                html += `<div class='tabs'><button class='tab-btn active' onclick='showTab("compare-chart")'>曲线对比</button></div>`;
+                html += `<div id='tab-compare-chart'><div id='compare-chart1' style='height:260px;'></div><div id='compare-chart2' style='height:260px;'></div></div>`;
+                document.getElementById('main-content').innerHTML = html;
+                // 多实验曲线
+                let chart1 = echarts.init(document.getElementById('compare-chart1'));
+                chart1.setOption({tooltip:{trigger:'axis'},legend:{data:datas.map(d=>d.name)},xAxis:{type:'category',data:datas[0].train_loss['steps']},yAxis:{type:'value'},series:datas.map(d=>({name:d.name,data:d.train_loss['values'],type:'line',smooth:true}))});
+                let chart2 = echarts.init(document.getElementById('compare-chart2'));
+                chart2.setOption({tooltip:{trigger:'axis'},legend:{data:datas.map(d=>d.name)},xAxis:{type:'category',data:datas[0].test_acc['steps']},yAxis:{type:'value'},series:datas.map(d=>({name:d.name,data:d.test_acc['values'],type:'line',smooth:true}))});
+            });
+        }
+        function renderLogPanel(logs, isInit) {
+            let types = Array.from(new Set(logs.map(l=>l.type||'全部')));
+            let html = `<div class='card'><div style='font-weight:bold;font-size:18px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;'>`;
+            html += `<span>实验日志</span>`;
+            html += `<div><button onclick='copyAllLogs()' style='margin-right:8px;padding:4px 12px;background:#4a90e2;color:#fff;border:none;border-radius:4px;cursor:pointer;'>复制全部</button>`;
+            html += `<button onclick='downloadLogs()' style='padding:4px 12px;background:#52c41a;color:#fff;border:none;border-radius:4px;cursor:pointer;'>下载日志</button></div></div>`;
+            html += `<select id='log-type-filter' style='margin-bottom:8px;' onchange='filterLogListByType(this)'>`;
+            html += `<option value='全部'>全部类型</option>`;
+            types.forEach(t=>{ if(t!=='全部') html += `<option value='${t}'>${t}</option>`; });
+            html += `</select>`;
+            html += `<input class='search-input' placeholder='搜索日志...' oninput='filterLogList(this)'>`;
+            if(!logs.length) {
+                html += `<div style='color:#888;margin:16px 0;'>暂无日志</div></div>`;
+                return html;
+            }
+            html += `<ul id='log-list' style='max-height:220px;overflow-y:auto;padding-left:0;'>`;
+            logs.forEach((log,idx)=>{
+                html += `<li style='list-style:none;padding:8px 0;border-bottom:1px solid #eee;cursor:pointer;position:relative;' onclick='showLogDetail(${idx})'>`;
+                html += `<span style='color:#4a90e2;font-weight:bold;'>[${log.time}]</span> <span style='color:#888;'>[${log.type||'info'}]</span> ${log.title}`;
+                html += `<button onclick='event.stopPropagation();copyLog(${idx})' style='position:absolute;right:0;padding:2px 8px;background:#f0f0f0;border:none;border-radius:4px;cursor:pointer;font-size:12px;'>复制</button>`;
+                html += `</li>`;
+            });
+            html += `</ul></div>`;
+            html += `<div id='log-detail-modal' style='display:none;position:fixed;left:0;top:0;width:100vw;height:100vh;background:#0005;z-index:999;align-items:center;justify-content:center;'><div style='background:#fff;padding:32px 24px;border-radius:8px;min-width:320px;max-width:80vw;max-height:80vh;overflow:auto;position:relative;'><span style='position:absolute;right:16px;top:8px;cursor:pointer;font-size:20px;' onclick='closeLogDetail()'>×</span><div id='log-detail-content'></div></div></div>`;
+            return html;
+        }
+        function filterLogList(input) {
+            let value = input.value.toLowerCase();
+            let items = document.querySelectorAll('#log-list li');
+            items.forEach(li=>{
+                li.style.display = li.innerText.toLowerCase().includes(value)?'':'none';
+            });
+        }
+        function filterLogListByType(sel) {
+            let type = sel.value;
+            let items = document.querySelectorAll('#log-list li');
+            items.forEach(li=>{
+                if(type==='全部'||li.innerText.includes(`[${type}]`)) li.style.display='';
+                else li.style.display='none';
+            });
+        }
+        function showLogDetail(idx) {
+            let logs = window.currentLogs || [];
+            let log = logs[idx];
+            document.getElementById('log-detail-content').innerHTML = `<div style='font-weight:bold;font-size:18px;margin-bottom:8px;'>${log.title}</div><div style='color:#888;margin-bottom:8px;'>${log.time} [${log.type||'info'}]</div><div style='white-space:pre-wrap;'>${log.content}</div>`;
+            document.getElementById('log-detail-modal').style.display = 'flex';
+        }
+        function closeLogDetail() {
+            document.getElementById('log-detail-modal').style.display = 'none';
+        }
+        function renderEnvPanel(env) {
+            if(!env || Object.keys(env).length===0) {
+                return `<div class='card'><div style='color:#888;margin:16px 0;'>暂无环境信息</div></div>`;
+            }
+            let html = '';
+            Object.entries(env).forEach(([group, items], idx) => {
+                html += `<div class='env-block' style='margin-bottom:32px;'>
+                    <div class='env-title'>${group}</div>
+                    <table class='env-table'><tbody>`;
+                Object.entries(items).forEach(([k, v]) => {
+                    html += `<tr><td class='env-key'>${k}</td><td class='env-value'>${v}</td></tr>`;
+                });
+                html += `</tbody></table></div>`;
+            });
+            return html;
+        }
+        function renderCAMPanel(expId) {
+            let html = `<div class='card'>
+                <div style='font-weight:bold;font-size:18px;margin-bottom:12px;'>类激活图 (CAM) 可视化</div>
+                <div style='background:#f0f7ff;border-left:4px solid #4a90e2;padding:16px;margin-bottom:16px;border-radius:4px;'>
+                    <div style='font-weight:bold;color:#4a90e2;margin-bottom:8px;'>功能开发状态</div>
+                    <div style='color:#666;line-height:1.6;'>
+                        <p style='margin:4px 0;'>✓ 前端界面已完成：支持类激活图展示、原图对比、图片放大查看</p>
+                        <p style='margin:4px 0;'>✓ 数据库设计已完成：cam_images表结构已建立，支持存储类激活图数据</p>
+                        <p style='margin:4px 0;'>✓ 后端API已完成：/api/cam_images/<id>接口已实现</p>
+                        <p style='margin:4px 0;color:#ff6b6b;'>⚠ 技术瓶颈：当前平台暂无法直接导入模型进行训练，因此无法自动生成类激活图</p>
+                        <p style='margin:4px 0;'>📋 下一步计划：导入外部类激活图数据，展示平台的可视化能力</p>
+                    </div>
+                </div>
+                <div id='cam-gallery' style='display:flex;flex-wrap:wrap;gap:16px;'>`;
+            html += `<div style='color:#888;padding:20px;text-align:center;width:100%;'>正在加载类激活图数据...</div>`;
+            html += `</div></div>`;
+            
+            // 异步加载类激活图
+            setTimeout(() => {
+                fetch(`/api/cam_images/${expId}`)
+                    .then(res => res.json())
+                    .then(images => {
+                        let gallery = document.getElementById('cam-gallery');
+                        if(!gallery) return;
+                        if(images.length === 0) {
+                            gallery.innerHTML = `
+                                <div style='width:100%;text-align:center;padding:40px;color:#888;'>
+                                    <div style='font-size:48px;margin-bottom:16px;'>📊</div>
+                                    <div style='font-size:16px;font-weight:bold;margin-bottom:8px;'>暂无类激活图数据</div>
+                                    <div style='font-size:14px;color:#999;'>功能已就绪，等待导入类激活图数据以展示可视化效果</div>
+                                </div>`;
+                            return;
+                        }
+                        let html = '';
+                        images.forEach(img => {
+                            html += `<div style='background:#fff;border-radius:8px;padding:12px;box-shadow:0 2px 8px #0001;width:280px;'>`;
+                            html += `<div style='font-weight:bold;margin-bottom:8px;'>预测: ${img.predicted_class} (${(img.confidence*100).toFixed(1)}%)</div>`;
+                            html += `<div style='display:flex;gap:8px;'>`;
+                            html += `<div style='flex:1;'><div style='font-size:12px;color:#888;margin-bottom:4px;'>原图</div><img src='${img.original_url}' style='width:100%;border-radius:4px;cursor:pointer;' onerror='this.src="/static/placeholder.png"' onclick='showImageModal("${img.original_url}")'/></div>`;
+                            html += `<div style='flex:1;'><div style='font-size:12px;color:#888;margin-bottom:4px;'>CAM</div><img src='${img.cam_url}' style='width:100%;border-radius:4px;cursor:pointer;' onerror='this.src="/static/placeholder.png"' onclick='showImageModal("${img.cam_url}")'/></div>`;
+                            html += `</div></div>`;
+                        });
+                        gallery.innerHTML = html;
+                    })
+                    .catch(error => {
+                        let gallery = document.getElementById('cam-gallery');
+                        if(gallery) {
+                            gallery.innerHTML = `
+                                <div style='width:100%;text-align:center;padding:40px;color:#888;'>
+                                    <div style='font-size:48px;margin-bottom:16px;'>⚠️</div>
+                                    <div style='font-size:16px;font-weight:bold;margin-bottom:8px;'>加载失败</div>
+                                    <div style='font-size:14px;color:#999;'>无法获取类激活图数据，请稍后重试</div>
+                                </div>`;
+                        }
+                    });
+            }, 100);
+            
+            return html;
+        }
+        function showImageModal(imgUrl) {
+            let modal = document.getElementById('image-modal');
+            if(!modal) {
+                modal = document.createElement('div');
+                modal.id = 'image-modal';
+                modal.style.cssText = 'display:none;position:fixed;left:0;top:0;width:100vw;height:100vh;background:#0008;z-index:9999;align-items:center;justify-content:center;cursor:pointer;';
+                modal.onclick = () => modal.style.display = 'none';
+                modal.innerHTML = '<img src="" style="max-width:90vw;max-height:90vh;border-radius:8px;box-shadow:0 4px 32px #0005;">';
+                document.body.appendChild(modal);
+            }
+            modal.querySelector('img').src = imgUrl;
+            modal.style.display = 'flex';
+        }
+        function updateImagePanel(d) {
+            // 确保ECharts实例存在
+            if(!chart1 && document.getElementById('img-curve1')) {
+                chart1 = echarts.init(document.getElementById('img-curve1'));
+            }
+            if(!chart2 && document.getElementById('img-curve2')) {
+                chart2 = echarts.init(document.getElementById('img-curve2'));
+            }
+            
+            // 更新ECharts曲线，增强交互功能
+            if(chart1 && d.train_loss_curve && d.train_loss_curve.steps && d.train_loss_curve.values) {
+                chart1.setOption({
+                    title: {text: '训练损失', left: 'center'},
+                    tooltip: {
+                        trigger: 'axis',
+                        formatter: function(params) {
+                            let result = params[0].name + '<br/>';
+                            params.forEach(param => {
+                                result += param.seriesName + ': ' + param.value + '<br/>';
+                            });
+                            result += '<button onclick="copyChartData(' + params[0].dataIndex + ', \'loss\')" style="margin-top:4px;padding:2px 8px;background:#4a90e2;color:#fff;border:none;border-radius:4px;cursor:pointer;">复制数据</button>';
+                            return result;
+                        }
+                    },
+                    dataZoom: [{type: 'slider', start: 0, end: 100}, {type: 'inside', start: 0, end: 100}],
+                    xAxis: {type: 'category', data: d.train_loss_curve.steps},
+                    yAxis: {type: 'value'},
+                    series: [{
+                        data: d.train_loss_curve.values.map((v, i) => ({
+                            value: v,
+                            name: d.train_loss_curve.steps[i]
+                        })),
+                        type: 'line',
+                        smooth: true,
+                        name: '训练损失',
+                        emphasis: {focus: 'series'}
+                    }]
+                }, true);
+            }
+            if(chart2 && d.test_acc_curve && d.test_acc_curve.steps && d.test_acc_curve.values) {
+                chart2.setOption({
+                    title: {text: '测试准确率', left: 'center'},
+                    tooltip: {
+                        trigger: 'axis',
+                        formatter: function(params) {
+                            let result = params[0].name + '<br/>';
+                            params.forEach(param => {
+                                result += param.seriesName + ': ' + param.value + '<br/>';
+                            });
+                            result += '<button onclick="copyChartData(' + params[0].dataIndex + ', \'acc\')" style="margin-top:4px;padding:2px 8px;background:#4a90e2;color:#fff;border:none;border-radius:4px;cursor:pointer;">复制数据</button>';
+                            return result;
+                        }
+                    },
+                    dataZoom: [{type: 'slider', start: 0, end: 100}, {type: 'inside', start: 0, end: 100}],
+                    xAxis: {type: 'category', data: d.test_acc_curve.steps},
+                    yAxis: {type: 'value'},
+                    series: [{
+                        data: d.test_acc_curve.values.map((v, i) => ({
+                            value: v,
+                            name: d.test_acc_curve.steps[i]
+                        })),
+                        type: 'line',
+                        smooth: true,
+                        name: '测试准确率',
+                        emphasis: {focus: 'series'}
+                    }]
+                }, true);
+            }
+        }
+        function copyChartData(index, type) {
+            let id = window.currentExpId || currentId;
+            fetch('/api/experiment/' + id)
+                .then(res => res.json())
+                .then(data => {
+                    let curve = type === 'loss' ? data.train_loss_curve : data.test_acc_curve;
+                    if(curve && curve.steps && curve.values && curve.steps[index] !== undefined) {
+                        let text = `Epoch: ${curve.steps[index]}, ${type === 'loss' ? 'Loss' : 'Accuracy'}: ${curve.values[index]}`;
+                        navigator.clipboard.writeText(text).then(() => {
+                            alert('数据已复制到剪贴板: ' + text);
+                        });
+                    }
+                });
+        }
+        function updateLogPanel(logs) {
+            // 只更新日志列表内容
+            if(document.getElementById('log-list')) {
+                let html = '';
+                logs.forEach((log,idx)=>{
+                    html += `<li style='list-style:none;padding:8px 0;border-bottom:1px solid #eee;cursor:pointer;' onclick='showLogDetail(${idx})'>`;
+                    html += `<span style='color:#4a90e2;font-weight:bold;'>[${log.time}]</span> <span style='color:#888;'>[${log.type||'info'}]</span> ${log.title}`;
+                    html += `</li>`;
+                });
+                document.getElementById('log-list').innerHTML = html;
+            }
+            window.currentLogs = logs;
+        }
+        let realtimeTimer = null;
+        function runExperiment() {
+            let id = window.currentExpId || currentId;
+            let btn = document.getElementById('run-btn');
+            btn.disabled = true;
+            btn.innerText = '运行中...';
+            fetch('/api/run_experiment/' + id, {method: 'POST'})
+                .then(res => res.json())
+                .then(() => {
+                    startRealtimeUpdate();
+                });
+        }
+        function startRealtimeUpdate() {
+            if(realtimeTimer) clearInterval(realtimeTimer);
+            let startTime = Date.now();
+            realtimeTimer = setInterval(() => {
+                let id = window.currentExpId || currentId;
+                fetch('/api/experiment/' + id)
+                    .then(res => res.json())
+                    .then(data => {
+                        updateImagePanel(data);
+                        updateLogPanel(data.logs||[]);
+                        updateTrainStatus(data, startTime);
+                        if(document.getElementById('run-btn')) {
+                            document.getElementById('run-btn').disabled = !!data.running;
+                            document.getElementById('run-btn').innerText = data.running ? '运行中...' : '运行';
+                        }
+                        if(!data.running && realtimeTimer) {
+                            clearInterval(realtimeTimer);
+                            realtimeTimer = null;
+                        }
+                    });
+            }, 1500);
+        }
+        function updateTrainStatus(data, startTime) {
+            if(!data.running) return;
+            let logs = data.logs || [];
+            if(logs.length > 0) {
+                let lastLog = logs[logs.length - 1];
+                let epochMatch = lastLog.title.match(/Epoch \[(\d+)\/10\]/);
+                let lossMatch = lastLog.title.match(/Loss: \[([\d.]+)\]/);
+                let accMatch = lastLog.title.match(/Accuracy: \[([\d.]+)%\]/);
+                
+                if(epochMatch && document.getElementById('current-epoch')) {
+                    document.getElementById('current-epoch').textContent = epochMatch[1];
+                }
+                if(lossMatch && document.getElementById('current-loss')) {
+                    document.getElementById('current-loss').textContent = lossMatch[1];
+                }
+                if(accMatch && document.getElementById('current-acc')) {
+                    document.getElementById('current-acc').textContent = accMatch[1] + '%';
+                }
+            }
+            if(document.getElementById('elapsed-time')) {
+                let elapsed = Math.floor((Date.now() - startTime) / 1000);
+                let minutes = Math.floor(elapsed / 60);
+                let seconds = elapsed % 60;
+                document.getElementById('elapsed-time').textContent = `${minutes}分${seconds}秒`;
+            }
+            if(document.getElementById('train-speed')) {
+                document.getElementById('train-speed').textContent = '计算中...';
+            }
+        }
+        function showExperimentOverview() {
+            let html = `<div class='card'><div style='font-weight:bold;font-size:20px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;'>`;
+            html += `<span>实验概览</span>`;
+            html += `<input type='text' id='exp-search-input' placeholder='搜索实验名称...' style='padding:6px 12px;border:1px solid #ddd;border-radius:4px;width:300px;' oninput='filterExperiments()'></div>`;
+            html += `<div id='exp-overview-list'></div></div>`;
+            document.getElementById('main-content').innerHTML = html;
+            renderExperimentList();
+        }
+        function renderExperimentList() {
+            fetch('/api/experiments')
+                .then(res => res.json())
+                .then(exps => {
+                    Promise.all(exps.map(exp => fetch('/api/experiment/' + exp.id).then(r => r.json())))
+                        .then(details => {
+                            let html = '';
+                            details.forEach(d => {
+                                html += `<div class='card' style='margin-bottom:16px;padding:16px;display:flex;justify-content:space-between;align-items:center;' data-exp-name='${d.name}'>`;
+                                html += `<div><div style='font-weight:bold;font-size:18px;'>${d.name}</div>`;
+                                html += `<div style='color:#888;margin-top:4px;'>作者: ${d.author} | 状态: <span style='color:${d.running?"orange":"green"}'>${d.running?"运行中":"完成"}</span> | 准确率: ${d.metrics?.test_acc || 0}%</div></div>`;
+                                html += `<div><button onclick='selectExperiment("${d.id}")' style='margin-right:8px;padding:6px 16px;background:#4a90e2;color:#fff;border:none;border-radius:4px;cursor:pointer;'>查看</button>`;
+                                html += `<button onclick='deleteExperiment("${d.id}")' style='padding:6px 16px;background:#ff4d4f;color:#fff;border:none;border-radius:4px;cursor:pointer;'>删除</button></div></div>`;
+                            });
+                            document.getElementById('exp-overview-list').innerHTML = html;
+                        });
+                });
+        }
+        function filterExperiments() {
+            let search = document.getElementById('exp-search-input').value.toLowerCase();
+            document.querySelectorAll('[data-exp-name]').forEach(el => {
+                el.style.display = el.getAttribute('data-exp-name').toLowerCase().includes(search) ? '' : 'none';
+            });
+        }
+        function deleteExperiment(id) {
+            if(confirm('确定要删除这个实验吗？')) {
+                fetch('/api/experiment/' + id, {method: 'DELETE'})
+                    .then(() => {
+                        alert('实验已删除');
+                        showExperimentOverview();
+                    });
+            }
+        }
+        function copyLog(idx) {
+            let logs = window.currentLogs || [];
+            if(logs[idx]) {
+                let text = `[${logs[idx].time}] [${logs[idx].type||'info'}] ${logs[idx].title}\n${logs[idx].content}`;
+                navigator.clipboard.writeText(text).then(() => alert('日志已复制到剪贴板'));
+            }
+        }
+        function copyAllLogs() {
+            let logs = window.currentLogs || [];
+            let text = logs.map(log => `[${log.time}] [${log.type||'info'}] ${log.title}\n${log.content}`).join('\n\n');
+            navigator.clipboard.writeText(text).then(() => alert('所有日志已复制到剪贴板'));
+        }
+        function downloadLogs() {
+            let logs = window.currentLogs || [];
+            let text = logs.map(log => `[${log.time}] [${log.type||'info'}] ${log.title}\n${log.content}`).join('\n\n');
+            let blob = new Blob([text], {type: 'text/plain'});
+            let url = URL.createObjectURL(blob);
+            let a = document.createElement('a');
+            a.href = url;
+            a.download = `experiment_logs_${window.currentExpId || currentId}_${new Date().getTime()}.txt`;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+        function renderTrainPanel(d) {
+            let html = `<div class='card'><div style='font-weight:bold;font-size:18px;margin-bottom:16px;'>训练控制面板</div>`;
+            
+            // 网络结构参数
+            html += `<div style='margin-bottom:24px;'><div style='font-weight:bold;margin-bottom:12px;'>网络结构参数</div>`;
+            html += `<div style='display:grid;grid-template-columns:repeat(2,1fr);gap:12px;'>`;
+            html += `<div><label>Conv1 卷积核大小:</label><input type='number' id='conv1-kernel' value='5' min='1' max='15' style='width:100%;padding:4px;margin-top:4px;'/></div>`;
+            html += `<div><label>Conv2 卷积核大小:</label><input type='number' id='conv2-kernel' value='5' min='1' max='15' style='width:100%;padding:4px;margin-top:4px;'/></div>`;
+            html += `<div><label>Conv1 输出通道:</label><input type='number' id='conv1-channels' value='32' min='1' max='512' style='width:100%;padding:4px;margin-top:4px;'/></div>`;
+            html += `<div><label>Conv2 输出通道:</label><input type='number' id='conv2-channels' value='64' min='1' max='512' style='width:100%;padding:4px;margin-top:4px;'/></div>`;
+            html += `</div>`;
+            html += `<button onclick='updateNetworkStructure()' style='margin-top:12px;padding:8px 16px;background:#4a90e2;color:#fff;border:none;border-radius:4px;cursor:pointer;'>更新网络结构</button>`;
+            html += `<div id='network-structure-diagram' style='margin-top:16px;padding:16px;background:#f5f6fa;border-radius:4px;text-align:center;'>`;
+            html += `<div style='font-weight:bold;margin-bottom:8px;'>网络结构图</div>`;
+            html += `<div id='network-diagram-content' style='font-family:monospace;'>Input → Conv1(5x5, 32) → Conv2(5x5, 64) → FC → Output</div>`;
+            html += `</div></div>`;
+            
+            // 训练参数设置
+            html += `<div style='margin-bottom:24px;'><div style='font-weight:bold;margin-bottom:12px;'>训练参数设置</div>`;
+            html += `<div style='display:grid;grid-template-columns:repeat(2,1fr);gap:12px;'>`;
+            html += `<div><label>学习率 (0-1):</label><input type='number' id='learning-rate' value='${d.config?.lr || 0.0001}' min='0' max='1' step='0.0001' style='width:100%;padding:4px;margin-top:4px;' onchange='validateLearningRate(this)'/><div id='lr-error' style='color:red;font-size:12px;margin-top:4px;'></div></div>`;
+            html += `<div><label>批量大小 (1-512):</label><input type='number' id='batch-size' value='${d.config?.batch_size || 16}' min='1' max='512' style='width:100%;padding:4px;margin-top:4px;' onchange='validateBatchSize(this)'/><div id='bs-error' style='color:red;font-size:12px;margin-top:4px;'></div></div>`;
+            html += `<div><label>训练轮数 (1-100):</label><input type='number' id='num-epochs' value='${d.config?.num_epochs || 20}' min='1' max='100' style='width:100%;padding:4px;margin-top:4px;' onchange='validateEpochs(this)'/><div id='epoch-error' style='color:red;font-size:12px;margin-top:4px;'></div></div>`;
+            html += `<div><label>优化器:</label><select id='optimizer' style='width:100%;padding:4px;margin-top:4px;'><option value='Adam'>Adam</option><option value='SGD'>SGD</option><option value='Adagrad'>Adagrad</option></select></div>`;
+            html += `</div></div>`;
+            
+            // 训练状态
+            html += `<div><div style='font-weight:bold;margin-bottom:12px;'>训练状态</div>`;
+            html += `<div id='train-status' style='padding:16px;background:#f5f6fa;border-radius:4px;'>`;
+            html += `<div style='display:grid;grid-template-columns:repeat(3,1fr);gap:12px;'>`;
+            html += `<div><div style='color:#888;font-size:12px;'>当前轮次</div><div id='current-epoch' style='font-size:20px;font-weight:bold;'>-</div></div>`;
+            html += `<div><div style='color:#888;font-size:12px;'>当前批次</div><div id='current-batch' style='font-size:20px;font-weight:bold;'>-</div></div>`;
+            html += `<div><div style='color:#888;font-size:12px;'>训练速度</div><div id='train-speed' style='font-size:20px;font-weight:bold;'>-</div></div>`;
+            html += `<div><div style='color:#888;font-size:12px;'>准确率</div><div id='current-acc' style='font-size:20px;font-weight:bold;color:#52c41a;'>-</div></div>`;
+            html += `<div><div style='color:#888;font-size:12px;'>损失值</div><div id='current-loss' style='font-size:20px;font-weight:bold;color:#ff4d4f;'>-</div></div>`;
+            html += `<div><div style='color:#888;font-size:12px;'>已运行时间</div><div id='elapsed-time' style='font-size:20px;font-weight:bold;'>-</div></div>`;
+            html += `</div></div></div></div>`;
+            
+            return html;
+        }
+        function validateLearningRate(input) {
+            let val = parseFloat(input.value);
+            let errorDiv = document.getElementById('lr-error');
+            if(isNaN(val) || val < 0 || val > 1) {
+                errorDiv.textContent = '学习率必须在0-1之间';
+                input.style.borderColor = '#ff4d4f';
+            } else {
+                errorDiv.textContent = '';
+                input.style.borderColor = '#d9d9d9';
+            }
+        }
+        function validateBatchSize(input) {
+            let val = parseInt(input.value);
+            let errorDiv = document.getElementById('bs-error');
+            if(isNaN(val) || val < 1 || val > 512) {
+                errorDiv.textContent = '批量大小必须在1-512之间';
+                input.style.borderColor = '#ff4d4f';
+            } else {
+                errorDiv.textContent = '';
+                input.style.borderColor = '#d9d9d9';
+            }
+        }
+        function validateEpochs(input) {
+            let val = parseInt(input.value);
+            let errorDiv = document.getElementById('epoch-error');
+            if(isNaN(val) || val < 1 || val > 100) {
+                errorDiv.textContent = '训练轮数必须在1-100之间';
+                input.style.borderColor = '#ff4d4f';
+            } else {
+                errorDiv.textContent = '';
+                input.style.borderColor = '#d9d9d9';
+            }
+        }
+        function updateNetworkStructure() {
+            let conv1 = document.getElementById('conv1-kernel').value;
+            let conv2 = document.getElementById('conv2-kernel').value;
+            let ch1 = document.getElementById('conv1-channels').value;
+            let ch2 = document.getElementById('conv2-channels').value;
+            let diagram = document.getElementById('network-diagram-content');
+            if(diagram) {
+                diagram.textContent = `Input → Conv1(${conv1}x${conv1}, ${ch1}) → Conv2(${conv2}x${conv2}, ${ch2}) → FC → Output`;
+                alert('网络结构已更新！');
+            }
+        }
+        // 页面加载时自动加载第一个实验
+        window.onload = function() {
+            let firstId = experiments.length>0 ? experiments[0].id : null;
+            if(firstId) {
+                selectExperiment(firstId);
+            }
+        }
+    </script>
+</body>
+</html>

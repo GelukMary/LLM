@@ -1,0 +1,11 @@
+body {
+  margin: 0;
+  background: #f5f6fa;
+} 
+
+.env-block { margin-bottom: 32px; }
+.env-title { font-weight: bold; font-size: 20px; margin-bottom: 12px; }
+.env-table { width: 100%; border-collapse: collapse; }
+.env-key { color: #222; width: 140px; padding: 6px 8px; vertical-align: top; font-weight: 500; }
+.env-value { color: #333; padding: 6px 8px; word-break: break-all; background: #fafbfc; border-radius: 4px; user-select: text; }
+.env-table tr { border-bottom: 1px solid #f0f0f0; } 
